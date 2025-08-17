@@ -1,0 +1,962 @@
+<!-- 
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>DGH Quantization Tool</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+html, body {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+}
+body {
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(135deg,  #318fca, #318fca);
+    font-family: 'Segoe UI', sans-serif;
+}
+.container {
+    flex: 1;
+}
+.navbar {
+    background: linear-gradient(90deg, #0a0a0d, #0a0b0e);
+    height: 100px;
+}
+.navbar-brand {
+    font-weight: bold;
+    color: #fff !important;
+    font-size: 3.5rem;
+}
+.card {
+    border-radius: 1rem;
+    box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+}
+.btn-primary {
+    background-color: #6a11cb;
+    background-image: linear-gradient(315deg, #6a11cb 0%, #2575fc 74%);
+    border: none;
+    font-weight: bold;
+}
+.btn-primary:hover {
+    background-image: linear-gradient(315deg, #112443 0%, #2d1845 74%);
+}
+.result-badge {
+    font-size: 1rem;
+    padding: 0.5rem 1rem;
+    border-radius: 0.5rem;
+}
+.before {
+    background-color: #ffb347;
+    color: #863b56;
+}
+.after {
+    background-color: #28a745;
+    color: #fff;
+}
+.size {
+    background-color: #17a2b8;
+    color: #fff;
+}
+.spinner {
+    display: none;
+    margin: 20px auto;
+    text-align: center;
+}
+footer {
+    background-color: #222;
+    color: #ccc;
+    text-align: center;
+    padding: 1rem;
+    font-size: 0.9rem;
+}
+</style>
+</head>
+<body>
+
+<nav class="navbar navbar-expand-lg">
+  <div class="container d-flex justify-content-center">
+    <span class="navbar-brand text-center">DGH QUANTIZATION</span>
+  </div>
+</nav>
+
+<div class="container py-5">
+  <h1 class="text-center mb-4">✨ Deep Gradient Quantization Web Tool</h1>
+
+  <div class="card shadow p-4 mx-auto" style="max-width: 600px; background-color: #fff;">
+    <form method="post" id="dghForm">
+      {% csrf_token %}
+      <div class="mb-3">
+        <label for="model_name" class="form-label">📋 Select a Pretrained Model</label>
+        <select class="form-select" name="model_name" id="model_name">
+          <option value="resnet18" {% if model_name == 'resnet18' %}selected{% endif %}>ResNet18</option>
+          <option value="resnet50" {% if model_name == 'resnet50' %}selected{% endif %}>ResNet50</option>
+          <option value="mobilenetv2" {% if model_name == 'mobilenetv2' %}selected{% endif %}>MobileNetV2</option>
+        </select>
+      </div>
+      <div class="d-grid gap-2">
+        <button type="submit" name="action" value="train" class="btn btn-primary">🎯 Run</button>
+      </div>
+    </form>
+    <div class="spinner" id="loadingSpinner">
+      <div class="spinner-border text-primary" role="status">
+        <span class="visually-hidden">Loading...</span>
+      </div>
+      <p>Processing… please wait</p>
+    </div>
+  </div>
+
+  {% if generated_images %}
+  <div class="mt-5">
+    <h3 class="text-center">🖼 Generated Images</h3>
+    <div class="row justify-content-center">
+      {% for img in generated_images %}
+      <div class="col-6 col-sm-4 col-md-3 col-lg-2 mb-3">
+        <img src="{{ img }}" class="img-thumbnail shadow">
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if accuracy_results %}
+  <div class="mt-5">
+    <h3 class="text-center">📊 Quantization Results for {{ model_name|capfirst }}</h3>
+    <div class="card shadow mx-auto p-4 mt-3" style="max-width: 500px; background-color: #fff;">
+      <div class="d-flex flex-column gap-2 text-center">
+        <span class="result-badge before">
+          Accuracy Before Quantization: <strong>{{ accuracy_results.before }}%</strong>
+        </span>
+        <span class="result-badge after">
+          Accuracy After Quantization: <strong>{{ accuracy_results.after }}%</strong>
+        </span>
+        <span class="result-badge size">
+          Size Before Quantization: <strong>{{ accuracy_results.size_before }} MB</strong>
+        </span>
+        <span class="result-badge size">
+          Size After Quantization: <strong>{{ accuracy_results.size_after }} MB</strong>
+        </span>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if show_chart %}
+  <div class="mt-5">
+    <h3 class="text-center">📈 Training Loss Curve</h3>
+    <canvas id="lossChart"></canvas>
+  </div>
+  {% endif %}
+
+  {% if comparison_data %}
+  <div class="mt-5">
+    <h3 class="text-center">📊 Model Accuracy Comparison</h3>
+    <canvas id="comparisonChart"></canvas>
+  </div>
+  {% endif %}
+</div>
+
+<footer>
+  &copy; {{ now|date:"Y" }} DGH Quantization Tool — Made with ❤️
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const form = document.getElementById("dghForm");
+  const spinner = document.getElementById("loadingSpinner");
+
+  if (form) {
+    form.addEventListener("submit", () => {
+      if (spinner) spinner.style.display = "block";
+    });
+  }
+
+  {% if show_chart and loss_history %}
+  const ctx = document.getElementById('lossChart').getContext('2d');
+  const lossData = {{ loss_history|safe }};
+  new Chart(ctx, {
+      type: 'line',
+      data: {
+          labels: Array.from({length: lossData.length}, (_, i) => `Epoch ${i+1}`),
+          datasets: [{
+              label: 'Training Loss',
+              data: lossData,
+              fill: false,
+              borderColor: 'rgba(75, 192, 192, 1)',
+              tension: 0.1
+          }]
+      },
+      options: {
+          scales: {
+              y: { beginAtZero: true }
+          }
+      }
+  });
+  {% endif %}
+
+  {% if comparison_data %}
+  const compCtx = document.getElementById('comparisonChart').getContext('2d');
+  new Chart(compCtx, {
+      type: 'bar',
+      data: {
+          labels: {{ comparison_data.models|safe }},
+          datasets: [
+              {
+                  label: 'Accuracy Before',
+                  data: {{ comparison_data.before|safe }},
+                  backgroundColor: 'rgba(54, 162, 235, 0.7)'
+              },
+              {
+                  label: 'Accuracy After',
+                  data: {{ comparison_data.after|safe }},
+                  backgroundColor: 'rgba(255, 99, 132, 0.7)'
+              }
+          ]
+      },
+      options: {
+          responsive: true,
+          scales: {
+              y: {
+                  beginAtZero: true,
+                  max: 100
+              }
+          }
+      }
+  });
+  </script>
+  {% endif %}
+});
+
+
+</body>
+</html> -->
+
+<!-- 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>DGH Quantization Tool</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+html, body {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+}
+body {
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(135deg, #318fca, #318fca);
+    font-family: 'Segoe UI', sans-serif;
+}
+.container {
+    flex: 1;
+}
+.navbar {
+    background: linear-gradient(90deg, #0a0a0d, #0a0b0e);
+    height: 100px;
+}
+.navbar-brand {
+    font-weight: bold;
+    color: #fff !important;
+    font-size: 3.5rem;
+}
+.card {
+    border-radius: 1rem;
+    box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+}
+.btn-primary {
+    background-color: #6a11cb;
+    background-image: linear-gradient(315deg, #6a11cb 0%, #2575fc 74%);
+    border: none;
+    font-weight: bold;
+}
+.btn-primary:hover {
+    background-image: linear-gradient(315deg, #112443 0%, #2d1845 74%);
+}
+.result-badge {
+    font-size: 1rem;
+    padding: 0.5rem 1rem;
+    border-radius: 0.5rem;
+}
+.before { background-color: #ffb347; color: #863b56; }
+.after { background-color: #28a745; color: #fff; }
+.size { background-color: #17a2b8; color: #fff; }
+.spinner {
+    display: none;
+    margin: 20px auto;
+    text-align: center;
+}
+footer {
+    background-color: #222;
+    color: #ccc;
+    text-align: center;
+    padding: 1rem;
+    font-size: 0.9rem;
+}
+</style>
+</head>
+
+<body>
+
+<nav class="navbar navbar-expand-lg">
+  <div class="container d-flex justify-content-center">
+    <span class="navbar-brand text-center">DGH QUANTIZATION</span>
+  </div>
+</nav>
+
+<div class="container py-5">
+  <h1 class="text-center mb-4">✨ Deep Gradient Quantization Web Tool</h1>
+
+  <div class="card shadow p-4 mx-auto" style="max-width: 600px; background-color: #fff;">
+    <form method="post" id="dghForm">
+      {% csrf_token %}
+      <div class="mb-3">
+        <label for="model_name" class="form-label">📋 Select a Pretrained Model</label>
+        <select class="form-select" name="model_name" id="model_name">
+          <option value="resnet18" {% if model_name == 'resnet18' %}selected{% endif %}>ResNet18</option>
+          <option value="resnet50" {% if model_name == 'resnet50' %}selected{% endif %}>ResNet50</option>
+          <option value="mobilenetv2" {% if model_name == 'mobilenetv2' %}selected{% endif %}>MobileNetV2</option>
+        </select>
+      </div>
+      <div class="d-grid gap-2">
+        <button type="submit" name="action" value="train" class="btn btn-primary">🎯 Run</button>
+      </div>
+    </form>
+    <div class="spinner" id="loadingSpinner">
+      <div class="spinner-border text-primary" role="status">
+        <span class="visually-hidden">Loading...</span>
+      </div>
+      <p>Processing… please wait</p>
+    </div>
+  </div>
+
+  {% if generated_images %}
+  <div class="mt-5">
+    <h3 class="text-center">🖼 Generated Images</h3>
+    <div class="row justify-content-center">
+      {% for img in generated_images %}
+      <div class="col-6 col-sm-4 col-md-3 col-lg-2 mb-3">
+        <img src="{{ img }}" class="img-thumbnail shadow">
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if accuracy_results %}
+  <div class="mt-5">
+    <h3 class="text-center">📊 Quantization Results for {{ model_name|capfirst }}</h3>
+    <div class="card shadow mx-auto p-4 mt-3" style="max-width: 500px; background-color: #fff;">
+      <div class="d-flex flex-column gap-2 text-center">
+        <span class="result-badge before">
+          Accuracy Before Quantization: <strong>{{ accuracy_results.before }}%</strong>
+        </span>
+        <span class="result-badge after">
+          Accuracy After Quantization: <strong>{{ accuracy_results.after }}%</strong>
+        </span>
+        <span class="result-badge size">
+          Size Before Quantization: <strong>{{ accuracy_results.size_before }} MB</strong>
+        </span>
+        <span class="result-badge size">
+          Size After Quantization: <strong>{{ accuracy_results.size_after }} MB</strong>
+        </span>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if show_chart %}
+  <div class="mt-5">
+    <h3 class="text-center">📈 Training Loss Curve</h3>
+    <canvas id="lossChart"></canvas>
+  </div>
+  {% endif %}
+
+  {% if comparison_data %}
+<div class="mt-5">
+  <h3 class="text-center">📊 Accuracy Comparison for {{ comparison_data.model }}</h3>
+  <canvas id="comparisonChart" height="120"></canvas>
+</div>
+{% endif %}
+
+</div>
+
+<footer>
+  &copy; {{ now|date:"Y" }} DGH Quantization Tool — Made with ❤️
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const form = document.getElementById("dghForm");
+  const spinner = document.getElementById("loadingSpinner");
+
+  if (form) {
+    form.addEventListener("submit", () => {
+      if (spinner) spinner.style.display = "block";
+    });
+  }
+
+  {% if show_chart and loss_history %}
+  const ctx = document.getElementById('lossChart').getContext('2d');
+  const lossData = {{ loss_history|safe }};
+  new Chart(ctx, {
+      type: 'line',
+      data: {
+          labels: Array.from({length: lossData.length}, (_, i) => `Epoch ${i+1}`),
+          datasets: [{
+              label: 'Training Loss',
+              data: lossData,
+              fill: false,
+              borderColor: 'rgba(75, 192, 192, 1)',
+              tension: 0.1
+          }]
+      },
+      options: {
+          scales: {
+              y: { beginAtZero: true }
+          }
+      }
+  });
+  {% endif %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const spinner = document.getElementById("loadingSpinner");
+  const form = document.getElementById("dghForm");
+  if (form) {
+    form.addEventListener("submit", () => {
+      if (spinner) spinner.style.display = "block";
+    });
+  }
+
+  {% if comparison_data %}
+  const compCtx = document.getElementById('comparisonChart').getContext('2d');
+  new Chart(compCtx, {
+      type: 'bar',
+      data: {
+          labels: ['{{ comparison_data.model }}'],
+          datasets: [
+              {
+                  label: 'Accuracy Before',
+                  data: [{{ comparison_data.before|default:"0" }}],
+                  backgroundColor: 'rgba(75, 192, 192, 0.8)'
+              },
+              {
+                  label: 'Accuracy After',
+                  data: [{{ comparison_data.after|default:"0" }}],
+                  backgroundColor: 'rgba(255, 99, 132, 0.8)'
+              }
+          ]
+      },
+      options: {
+          responsive: true,
+          plugins: {
+              legend: { position: 'top' },
+              title: {
+                  display: true,
+                  text: 'Accuracy Before & After Quantization'
+              }
+          },
+          scales: {
+              y: {
+                  beginAtZero: true,
+                  max: 100,
+                  title: {
+                      display: true,
+                      text: 'Accuracy (%)'
+                  }
+              }
+          }
+      }
+  });
+  {% endif %}
+});
+</script>
+
+
+});
+</script>
+
+</body>
+</html> -->
+<!-- 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>DGH Quantization Tool</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+html, body {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+}
+body {
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(135deg, #318fca, #318fca);
+    font-family: 'Segoe UI', sans-serif;
+}
+.container {
+    flex: 1;
+}
+.navbar {
+    background: linear-gradient(90deg, #0a0a0d, #0a0b0e);
+    height: 100px;
+}
+.navbar-brand {
+    font-weight: bold;
+    color: #fff !important;
+    font-size: 3.5rem;
+}
+.card {
+    border-radius: 1rem;
+    box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+}
+.btn-primary {
+    background-color: #6a11cb;
+    background-image: linear-gradient(315deg, #6a11cb 0%, #2575fc 74%);
+    border: none;
+    font-weight: bold;
+}
+.btn-primary:hover {
+    background-image: linear-gradient(315deg, #112443 0%, #2d1845 74%);
+}
+.result-badge {
+    font-size: 1rem;
+    padding: 0.5rem 1rem;
+    border-radius: 0.5rem;
+}
+.before { background-color: #ffb347; color: #863b56; }
+.after { background-color: #28a745; color: #fff; }
+.size { background-color: #17a2b8; color: #fff; }
+.spinner {
+    display: none;
+    margin: 20px auto;
+    text-align: center;
+}
+footer {
+    background-color: #222;
+    color: #ccc;
+    text-align: center;
+    padding: 1rem;
+    font-size: 0.9rem;
+}
+</style>
+</head>
+
+<body>
+
+<nav class="navbar navbar-expand-lg">
+  <div class="container d-flex justify-content-center">
+    <span class="navbar-brand text-center">DGH QUANTIZATION</span>
+  </div>
+</nav>
+
+<div class="container py-5">
+  <h1 class="text-center mb-4">✨ Data Generation For Hardware friendly Quantization</h1>
+
+  <div class="card shadow p-4 mx-auto" style="max-width: 600px; background-color: #fff;">
+    <form method="post" id="dghForm">
+      {% csrf_token %}
+      <div class="mb-3">
+        <label for="model_name" class="form-label">📋 Select a Pretrained Model</label>
+        <select class="form-select" name="model_name" id="model_name">
+          <option value="resnet18" {% if model_name == 'resnet18' %}selected{% endif %}>ResNet18</option>
+          <option value="resnet50" {% if model_name == 'resnet50' %}selected{% endif %}>ResNet50</option>
+          <option value="mobilenetv2" {% if model_name == 'mobilenetv2' %}selected{% endif %}>MobileNetV2</option>
+        </select>
+      </div>
+      <div class="d-grid gap-2">
+        <button type="submit" name="action" value="train" class="btn btn-primary">🎯 Run</button>
+      </div>
+    </form>
+    <div class="spinner" id="loadingSpinner">
+      <div class="spinner-border text-primary" role="status">
+        <span class="visually-hidden">Loading...</span>
+      </div>
+      <p>Processing… please wait</p>
+    </div>
+  </div>
+
+  {% if generated_images %}
+  <div class="mt-5">
+    <h3 class="text-center">🖼 Generated Images</h3>
+    <div class="row justify-content-center">
+      {% for img in generated_images %}
+      <div class="col-6 col-sm-4 col-md-3 col-lg-2 mb-3">
+        <img src="{{ img }}" class="img-thumbnail shadow">
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if accuracy_results %}
+  <div class="mt-5">
+    <h3 class="text-center">📊 Quantization Results for {{ model_name|capfirst }}</h3>
+    <div class="card shadow mx-auto p-4 mt-3" style="max-width: 500px; background-color: #fff;">
+      <div class="d-flex flex-column gap-2 text-center">
+        <span class="result-badge before">
+          Accuracy Before Quantization: <strong>{{ accuracy_results.before }}%</strong>
+        </span>
+        <span class="result-badge after">
+          Accuracy After Quantization: <strong>{{ accuracy_results.after }}%</strong>
+        </span>
+        <span class="result-badge size">
+          Size Before Quantization: <strong>{{ accuracy_results.size_before }} MB</strong>
+        </span>
+        <span class="result-badge size">
+          Size After Quantization: <strong>{{ accuracy_results.size_after }} MB</strong>
+        </span>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if comparison_data %}
+  <div class="mt-5">
+    <h3 class="text-center">📊 Accuracy Comparison for {{ comparison_data.model|upper }}</h3>
+    <canvas id="comparisonChart" height="120"></canvas>
+  </div>
+  {% endif %}
+</div>
+
+<footer>
+  &copy; {{ now|date:"Y" }} DGH Quantization Tool 2025— Made with ❤️
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const form = document.getElementById("dghForm");
+  const spinner = document.getElementById("loadingSpinner");
+
+  if (form) {
+    form.addEventListener("submit", () => {
+      if (spinner) spinner.style.display = "block";
+    });
+  }
+
+  {% if comparison_data %}
+  const compCtx = document.getElementById('comparisonChart').getContext('2d');
+  new Chart(compCtx, {
+      type: 'bar',
+      data: {
+          labels: ['{{ comparison_data.model|upper }}'],
+          datasets: [
+              {
+                  label: 'Accuracy Before',
+                  data: [{{ comparison_data.before|default:"0" }}],
+                  backgroundColor: 'rgba(75, 192, 192, 0.8)'
+              },
+              {
+                  label: 'Accuracy After',
+                  data: [{{ comparison_data.after|default:"0" }}],
+                  backgroundColor: 'rgba(255, 99, 132, 0.8)'
+              }
+          ]
+      },
+      options: {
+          responsive: true,
+          plugins: {
+              legend: { 
+                  position: 'top',
+                  labels: {
+                      color: '#000',
+                      font: { size: 14 }
+                  }
+              },
+              title: {
+                  display: true,
+                  text: 'Accuracy Before & After Quantization',
+                  color: '#000',
+                  font: { size: 16 }
+              }
+          },
+          scales: {
+              x: {
+                  ticks: {
+                      color: '#000',
+                      font: { size: 14, weight: 'bold' }
+                  },
+                  title: {
+                      display: true,
+                      text: 'Model',
+                      color: '#000',
+                      font: { size: 16, weight: 'bold' }
+                  }
+              },
+              y: {
+                  beginAtZero: true,
+                  max: 100,
+                  ticks: {
+                      color: '#000',
+                      font: { size: 14, weight: 'bold' }
+                  },
+                  title: {
+                      display: true,
+                      text: 'Accuracy (%)',
+                      color: '#000',
+                      font: { size: 16, weight: 'bold' }
+                  }
+              }
+          }
+      }
+  });
+  {% endif %}
+});
+</script>
+
+</body>
+</html> -->
+
+
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>DGH Quantization Tool</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+<style>
+html, body {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+}
+body {
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(135deg, #318fca, #318fca);
+    font-family: 'Segoe UI', sans-serif;
+}
+.container {
+    flex: 1;
+}
+.navbar {
+    background: linear-gradient(90deg, #0a0a0d, #0a0b0e);
+    height: 100px;
+}
+.navbar-brand {
+    font-weight: bold;
+    color: #fff !important;
+    font-size: 3.5rem;
+}
+.card {
+    border-radius: 1rem;
+    box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+}
+.btn-primary {
+    background-color: #6a11cb;
+    background-image: linear-gradient(315deg, #6a11cb 0%, #2575fc 74%);
+    border: none;
+    font-weight: bold;
+}
+.btn-primary:hover {
+    background-image: linear-gradient(315deg, #112443 0%, #2d1845 74%);
+}
+.result-badge {
+    font-size: 1rem;
+    padding: 0.5rem 1rem;
+    border-radius: 0.5rem;
+}
+.before { background-color: #ffb347; color: #863b56; }
+.after { background-color: #28a745; color: #fff; }
+.size { background-color: #17a2b8; color: #fff; }
+.spinner {
+    display: none;
+    margin: 20px auto;
+    text-align: center;
+}
+footer {
+    background-color: #222;
+    color: #ccc;
+    text-align: center;
+    padding: 1rem;
+    font-size: 0.9rem;
+}
+</style>
+</head>
+
+<body>
+
+<nav class="navbar navbar-expand-lg">
+  <div class="container d-flex justify-content-center">
+    <span class="navbar-brand text-center">DGH QUANTIZATION</span>
+  </div>
+</nav>
+
+<div class="container py-5">
+  <h1 class="text-center mb-4">✨ Data Generation for Hardware-friendly Quantization</h1>
+
+  <div class="card shadow p-4 mx-auto" style="max-width: 600px; background-color: #fff;">
+    <form method="post" id="dghForm">
+      {% csrf_token %}
+      <div class="mb-3">
+        <label for="model_name" class="form-label">📋 Select a Pretrained Model</label>
+        <select class="form-select" name="model_name" id="model_name">
+          <option value="resnet18" {% if model_name == 'resnet18' %}selected{% endif %}>ResNet18</option>
+          <option value="resnet50" {% if model_name == 'resnet50' %}selected{% endif %}>ResNet50</option>
+          <option value="mobilenetv2" {% if model_name == 'mobilenetv2' %}selected{% endif %}>MobileNetV2</option>
+        </select>
+      </div>
+      <div class="d-grid gap-2">
+        <button type="submit" name="action" value="train" class="btn btn-primary">🎯 Run</button>
+      </div>
+    </form>
+    <div class="spinner" id="loadingSpinner">
+      <div class="spinner-border text-primary" role="status">
+        <span class="visually-hidden">Loading...</span>
+      </div>
+      <p>Processing… please wait</p>
+    </div>
+  </div>
+
+  {% if generated_images %}
+  <div class="mt-5">
+    <h3 class="text-center">🖼 Generated Images</h3>
+    <div class="row justify-content-center">
+      {% for img in generated_images %}
+      <div class="col-6 col-sm-4 col-md-3 col-lg-2 mb-3">
+        <img src="{{ img }}" class="img-thumbnail shadow">
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if accuracy_results %}
+  <div class="mt-5">
+    <h3 class="text-center">📊 Quantization Results for {{ model_name|capfirst }}</h3>
+    <div class="card shadow mx-auto p-4 mt-3" style="max-width: 500px; background-color: #fff;">
+      <div class="d-flex flex-column gap-2 text-center">
+        <span class="result-badge before">
+          Test Accuracy Before Quantization: <strong>{{ accuracy_results.before }}%</strong>
+        </span>
+        <span class="result-badge after">
+          Accuracy After Quantization: <strong>{{ accuracy_results.after }}%</strong>
+        </span>
+        <span class="result-badge size">
+          Size Before Quantization: <strong>{{ accuracy_results.size_before }} MB</strong>
+        </span>
+        <span class="result-badge size">
+          Size After Quantization: <strong>{{ accuracy_results.size_after }} MB</strong>
+        </span>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if comparison_data %}
+  <div class="mt-5">
+    <h3 class="text-center">📊 Accuracy Comparison for {{ comparison_data.model|upper }}</h3>
+    <canvas id="comparisonChart" height="120"></canvas>
+  </div>
+  {% endif %}
+</div>
+
+<footer>
+  &copy; {{ now|date:"Y" }} DGH Quantization Tool — Made with ❤️
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const form = document.getElementById("dghForm");
+  const spinner = document.getElementById("loadingSpinner");
+
+  if (form) {
+    form.addEventListener("submit", () => {
+      if (spinner) spinner.style.display = "block";
+    });
+  }
+
+  {% if comparison_data %}
+  const compCtx = document.getElementById('comparisonChart').getContext('2d');
+  new Chart(compCtx, {
+      type: 'bar',
+      data: {
+          labels: ['{{ comparison_data.model|upper }}'],
+          datasets: [
+              {
+                  label: 'Test Accuracy Before Quantization',
+                  data: [{{ comparison_data.before|default:"0" }}],
+                  backgroundColor: 'rgba(75, 192, 192, 0.8)'
+              },
+              {
+                  label: 'Accuracy After Quantization',
+                  data: [{{ comparison_data.after|default:"0" }}],
+                  backgroundColor: 'rgba(255, 99, 132, 0.8)'
+              }
+          ]
+      },
+      options: {
+          responsive: true,
+          plugins: {
+              legend: { 
+                  position: 'top',
+                  labels: {
+                      color: '#000',
+                      font: { size: 14 }
+                  }
+              },
+              title: {
+                  display: true,
+                  text: 'Test Accuracy Before & After Quantization',
+                  color: '#000',
+                  font: { size: 16 }
+              }
+          },
+          scales: {
+              x: {
+                  ticks: {
+                      color: '#000',
+                      font: { size: 14, weight: 'bold' }
+                  },
+                  title: {
+                      display: true,
+                      text: 'Model',
+                      color: '#000',
+                      font: { size: 16, weight: 'bold' }
+                  }
+              },
+              y: {
+                  beginAtZero: true,
+                  max: 100,
+                  ticks: {
+                      color: '#000',
+                      font: { size: 14, weight: 'bold' }
+                  },
+                  title: {
+                      display: true,
+                      text: 'Accuracy (%)',
+                      color: '#000',
+                      font: { size: 16, weight: 'bold' }
+                  }
+              }
+          }
+      }
+  });
+  {% endif %}
+});
+</script>
+
+</body>
+</html>
